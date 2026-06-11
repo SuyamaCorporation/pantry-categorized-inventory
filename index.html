@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>パントリー カテゴリ別 在庫</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-stone-50 text-stone-800 min-h-screen">
+<div class="max-w-5xl mx-auto p-4">
+  <header class="mb-4">
+    <h1 class="text-2xl font-bold">パントリー カテゴリ別 在庫</h1>
+    <p class="text-sm text-stone-600">8カテゴリで最大200品を管理。残量5段スライダで低在庫を可視化。</p>
+  </header>
+
+  <section class="bg-white rounded shadow p-3 mb-4">
+    <h2 class="text-lg font-semibold mb-2">品目追加 / 編集</h2>
+    <div class="grid grid-cols-1 md:grid-cols-6 gap-2 text-sm">
+      <input id="iName" type="text" placeholder="品名" class="border rounded px-2 py-1 md:col-span-2" aria-label="品名">
+      <select id="iCat" class="border rounded px-2 py-1" aria-label="カテゴリ"></select>
+      <input id="iQty" type="number" min="0" step="0.1" placeholder="数量" class="border rounded px-2 py-1" aria-label="数量">
+      <select id="iUnit" class="border rounded px-2 py-1" aria-label="単位">
+        <option>個</option><option>袋</option><option>本</option><option>g</option><option>kg</option><option>ml</option><option>L</option>
+      </select>
+      <input id="iDate" type="date" class="border rounded px-2 py-1" aria-label="購入日">
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-6 gap-2 text-sm mt-2 items-center">
+      <label class="md:col-span-2 text-xs">推定残量: <span id="remLabel" class="font-bold">満杯</span></label>
+      <input id="iRem" type="range" min="0" max="4" value="0" class="md:col-span-3" aria-label="推定残量">
+      <button id="addBtn" class="bg-amber-600 text-white px-3 py-1 rounded hover:bg-amber-700">追加 / 更新</button>
+    </div>
+    <p id="editStatus" class="text-xs text-stone-500 mt-1" role="status"></p>
+  </section>
+
+  <section class="bg-white rounded shadow p-3 mb-4">
+    <div class="flex flex-wrap gap-1 mb-2" id="catTabs" role="tablist" aria-label="カテゴリ"></div>
+    <div class="flex flex-wrap gap-2 mb-2 text-sm">
+      <button id="exportCsv" class="bg-indigo-600 text-white px-3 py-1 rounded hover:bg-indigo-700">CSVエクスポート</button>
+      <button id="clearAll" class="bg-red-100 text-red-700 px-3 py-1 rounded hover:bg-red-200">全消去</button>
+      <span class="text-xs text-stone-500 self-center" id="counts"></span>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="w-full text-xs min-w-[640px]">
+        <thead class="bg-stone-100">
+          <tr>
+            <th class="p-1 text-left">品名</th>
+            <th class="p-1">カテゴリ</th>
+            <th class="p-1">数量</th>
+            <th class="p-1">単位</th>
+            <th class="p-1">残量</th>
+            <th class="p-1">購入日</th>
+            <th class="p-1">操作</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="text-xs text-stone-500 text-center py-4">ローカル保存のみ・外部送信なし</footer>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  const SLUG = "pantry_";
+  const KEY = SLUG + "items";
+  const MAX_ITEMS = 200;
+  const CATS = ["穀物","缶詰","調味料","乾物","麺類","菓子","飲料","その他"];
+  const REM_LABELS = ["満杯","3/4","半分","1/4","僅か"];
+  const TAB_ALL = "_all";
+  const TAB_ALERT = "_alert";
+
+  const $ = s=>document.querySelector(s);
+  const rowsEl = $("#rows");
+  let items = load();
+  let activeCat = TAB_ALL;
+  let editId = null;
+
+  function load(){
+    try { return JSON.parse(localStorage.getItem(KEY)||"[]"); } catch(e){ return []; }
+  }
+  function save(){
+    if (items.length > MAX_ITEMS) items = items.slice(-MAX_ITEMS);
+    localStorage.setItem(KEY, JSON.stringify(items));
+  }
+  function escapeHtml(s){
+    return String(s==null?"":s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  }
+
+  // init selects
+  const iCat = $("#iCat");
+  CATS.forEach(c=>{ const o=document.createElement("option"); o.value=c; o.textContent=c; iCat.appendChild(o); });
+
+  const iRem = $("#iRem");
+  iRem.addEventListener("input", ()=>{ $("#remLabel").textContent = REM_LABELS[+iRem.value]; });
+
+  // default date today
+  $("#iDate").value = new Date().toISOString().slice(0,10);
+
+  function renderTabs(){
+    const tabs = $("#catTabs");
+    tabs.innerHTML = "";
+    const all = [{k:TAB_ALL,label:"全て"}, ...CATS.map(c=>({k:c,label:c})), {k:TAB_ALERT,label:"低在庫アラート"}];
+    const alertCount = items.filter(i=>i.rem>=3).length;
+    all.forEach(t=>{
+      const b = document.createElement("button");
+      b.type="button";
+      let label = t.label;
+      if (t.k===TAB_ALERT) label = `低在庫アラート（${alertCount}）`;
+      else if (t.k!==TAB_ALL) label = `${t.label}（${items.filter(i=>i.cat===t.k).length}）`;
+      b.textContent = label;
+      const isAlert = t.k===TAB_ALERT;
+      b.className = "text-xs px-2 py-1 rounded " + (
+        activeCat===t.k
+          ? (isAlert ? "bg-red-600 text-white" : "bg-amber-600 text-white")
+          : (isAlert ? "bg-red-50 text-red-700 hover:bg-red-100" : "bg-stone-100 hover:bg-stone-200")
+      );
+      b.setAttribute("role","tab");
+      b.addEventListener("click", ()=>{ activeCat = t.k; renderAll(); });
+      tabs.appendChild(b);
+    });
+  }
+
+  function renderRows(){
+    let list = items;
+    if (activeCat === TAB_ALERT) list = items.filter(i=>i.rem>=3);
+    else if (activeCat !== TAB_ALL) list = items.filter(i=>i.cat===activeCat);
+    list = list.slice().sort((a,b)=>a.cat.localeCompare(b.cat,"ja") || a.name.localeCompare(b.name,"ja"));
+    rowsEl.innerHTML = "";
+    if (!list.length){
+      rowsEl.innerHTML = `<tr><td colspan="7" class="p-3 text-center text-stone-400">該当品目なし</td></tr>`;
+      return;
+    }
+    list.forEach(it=>{
+      const low = it.rem>=3;
+      const tr = document.createElement("tr");
+      tr.className = (low ? "bg-red-50 " : "") + "border-t border-stone-100";
+      tr.innerHTML = `
+        <td class="p-1 ${low?'text-red-700 font-semibold':''}">${escapeHtml(it.name)}</td>
+        <td class="p-1 text-center">${escapeHtml(it.cat)}</td>
+        <td class="p-1 text-right">${escapeHtml(it.qty)}</td>
+        <td class="p-1 text-center">${escapeHtml(it.unit)}</td>
+        <td class="p-1 text-center ${low?'text-red-700 font-bold':''}">${REM_LABELS[it.rem]}</td>
+        <td class="p-1 text-center">${escapeHtml(it.date)}</td>
+        <td class="p-1 text-center">
+          <button data-id="${it.id}" data-act="edit" class="text-blue-600 hover:underline mr-1">編集</button>
+          <button data-id="${it.id}" data-act="del" class="text-red-600 hover:underline">削除</button>
+        </td>
+      `;
+      rowsEl.appendChild(tr);
+    });
+    rowsEl.querySelectorAll("button").forEach(b=>{
+      b.addEventListener("click", e=>{
+        const id = e.target.dataset.id;
+        const act = e.target.dataset.act;
+        if (act==="del"){
+          if (confirm("削除しますか？")){
+            items = items.filter(i=>i.id!==id);
+            save(); renderAll();
+          }
+        } else if (act==="edit"){
+          const it = items.find(i=>i.id===id);
+          if (!it) return;
+          editId = id;
+          $("#iName").value = it.name;
+          $("#iCat").value = it.cat;
+          $("#iQty").value = it.qty;
+          $("#iUnit").value = it.unit;
+          $("#iDate").value = it.date;
+          $("#iRem").value = it.rem;
+          $("#remLabel").textContent = REM_LABELS[it.rem];
+          $("#editStatus").textContent = `編集中: ${it.name}`;
+          window.scrollTo({top:0, behavior:"smooth"});
+        }
+      });
+    });
+  }
+
+  function renderCounts(){
+    const total = items.length;
+    const alert = items.filter(i=>i.rem>=3).length;
+    $("#counts").textContent = `合計 ${total}/${MAX_ITEMS} 品・低在庫 ${alert} 品`;
+  }
+
+  function renderAll(){
+    renderTabs();
+    renderRows();
+    renderCounts();
+  }
+
+  $("#addBtn").addEventListener("click", ()=>{
+    const name = $("#iName").value.trim();
+    if (!name){ alert("品名を入力してください"); return; }
+    const cat = $("#iCat").value;
+    const qty = $("#iQty").value;
+    const unit = $("#iUnit").value;
+    const date = $("#iDate").value;
+    const rem = +$("#iRem").value;
+    if (editId){
+      const idx = items.findIndex(i=>i.id===editId);
+      if (idx>=0) items[idx] = {...items[idx], name, cat, qty, unit, date, rem};
+      editId = null;
+      $("#editStatus").textContent = "更新しました";
+    } else {
+      if (items.length >= MAX_ITEMS){ alert(`上限${MAX_ITEMS}品に達しました`); return; }
+      items.push({id:"i"+Date.now()+Math.random().toString(36).slice(2,6), name, cat, qty, unit, date, rem});
+      $("#editStatus").textContent = "追加しました";
+    }
+    save();
+    $("#iName").value = ""; $("#iQty").value = "";
+    $("#iRem").value = 0; $("#remLabel").textContent = REM_LABELS[0];
+    renderAll();
+    setTimeout(()=>{ $("#editStatus").textContent = ""; }, 2000);
+  });
+
+  $("#exportCsv").addEventListener("click", ()=>{
+    let csv = "name,category,qty,unit,remaining,purchase_date\n";
+    items.forEach(it=>{
+      const r = REM_LABELS[it.rem];
+      csv += `"${(it.name||'').replace(/"/g,'""')}","${it.cat}","${it.qty}","${it.unit}","${r}","${it.date}"\n`;
+    });
+    const blob = new Blob([csv], {type:"text/csv;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "pantry.csv"; a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  $("#clearAll").addEventListener("click", ()=>{
+    if (!confirm("全品目を削除しますか？")) return;
+    items = []; save(); renderAll();
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>
